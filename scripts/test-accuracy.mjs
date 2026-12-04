@@ -13,7 +13,8 @@ import { readFile } from 'node:fs/promises';
 import satellitejs from 'satellite.js';
 
 globalThis.satellite = satellitejs; // the browser gets this from the UMD bundle
-const { SatelliteOrbit } = await import('../js/orbit/propagator.js');
+const { SatelliteOrbit, visibilityRadiusKm } = await import('../js/orbit/propagator.js');
+const { buildLaunchSimulation } = await import('../js/orbit/launch.js');
 
 const snapshot = JSON.parse(await readFile(new URL('../data/fallback-satellites.json', import.meta.url)));
 const res = await fetch('https://celestrak.org/satcat/records.php?GROUP=active&FORMAT=JSON');
@@ -69,8 +70,53 @@ for (const rec of snapshot.satellites) {
     check('LEO velocity', s.velocityKmS > 7.2 && s.velocityKmS < 8.0, s.velocityKmS);
   }
 
-  const state = `    → ${s.latitude.toFixed(2)}°, ${s.longitude.toFixed(2)}°, ${s.altitudeKm.toFixed(0)} km, ${s.velocityKmS.toFixed(2)} km/s, Norway: ${s.norway}`;
+  const state = `    → ${s.latitude.toFixed(2)}°, ${s.longitude.toFixed(2)}°, ${s.altitudeKm.toFixed(0)} km, ${s.velocityKmS.toFixed(2)} km/s, ${s.illumination}, ${el.orbitRegime}, Norway: ${s.norway}`;
   console.log(state);
+
+  // Verify new telemetry fields & adaptive space trail continuity
+  check('footprint > 0', s.footprintRadiusKm > 500, s.footprintRadiusKm);
+  check('visibilityRadius 5° < 0°', visibilityRadiusKm(s.altitudeKm, 5) < visibilityRadiusKm(s.altitudeKm, 0), s.altitudeKm);
+  check('illumination valid', ['sunlit', 'penumbra', 'umbra'].includes(s.illumination), s.illumination);
+  const trail = orbit.sampleSpaceTrail(now);
+  check('trail past/future present', trail.past.length >= 20 && trail.future.length >= 20, `${trail.past.length}/${trail.future.length}`);
+  const lastPast = trail.past[trail.past.length - 1];
+  const firstFut = trail.future[0];
+  check(
+    'trail anchored at exact now',
+    Math.hypot(lastPast.x - firstFut.x, lastPast.y - firstFut.y, lastPast.z - firstFut.z) < 1,
+    'junction mismatch',
+  );
+
+  // Verify antimeridian ground track never jumps > 180° inside a segment
+  if (el.orbitRegime !== 'GEO') {
+    const gt = orbit.sampleGroundTrack(now);
+    let maxJump = 0;
+    for (const seg of [...gt.pastSegments, ...gt.futureSegments]) {
+      for (let i = 1; i < seg.length; i++) {
+        maxJump = Math.max(maxJump, Math.abs(seg[i].lon - seg[i - 1].lon));
+      }
+    }
+    check('ground track antimeridian split', maxJump <= 180.01, `max dLon ${maxJump.toFixed(1)}°`);
+  }
+
+  // Verify launch simulation builds clean finite 3D trajectory for every satellite
+  const sim = buildLaunchSimulation(rec, el);
+  const s0 = sim.sampleAt(0);
+  const sMid = sim.sampleAt(0.5);
+  const sEnd = sim.sampleAt(1);
+  check('launch sim finite & rising', Number.isFinite(s0.altKm) && Number.isFinite(sMid.altKm) && sEnd.altKm > 200, `${s0.altKm}→${sEnd.altKm}`);
+  check('launch sim starts at launch site', Math.abs(s0.lat - sim.site.lat) < 0.2, `${s0.lat.toFixed(2)} vs ${sim.site.lat}`);
+}
+
+// Verify pass predictor over SvalSat (78.23°N, 15.39°E) for a polar satellite
+const polarRec = snapshot.satellites.find((r) => r.name.includes('NORSAT'));
+if (polarRec) {
+  const svalsatGd = { longitude: (15.39 * Math.PI) / 180, latitude: (78.23 * Math.PI) / 180, height: 0.45 };
+  const pred = new SatelliteOrbit(polarRec).predictPasses(svalsatGd, now, { hours: 12, minElevDeg: 5, maxPasses: 3 });
+  check('SvalSat polar pass predictor finds passes', pred.passes.length >= 1, `found ${pred.passes.length}`);
+  if (pred.passes.length) {
+    console.log(`\nNext SvalSat pass for ${polarRec.name}: AOS ${pred.passes[0].aos.toISOString()}, maxEl ${pred.passes[0].maxElevDeg.toFixed(1)}°`);
+  }
 }
 
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);

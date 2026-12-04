@@ -34,8 +34,9 @@ function cacheSet(key, value) {
   }
 }
 
-async function fetchText(path) {
+async function fetchText(path, { allow404 = false } = {}) {
   const res = await fetch(url(path));
+  if (allow404 && res.status === 404) return '';
   if (!res.ok) throw new Error(`CelesTrak ${res.status} for ${path}`);
   return res.text();
 }
@@ -44,10 +45,10 @@ async function fetchText(path) {
  * Fetch, transform, and cache. The transform runs on the raw response text
  * and its (small) result is what gets cached and returned.
  */
-async function cached(key, ttlMs, path, transform) {
+async function cached(key, ttlMs, path, transform, opts) {
   const hit = cacheGet(key, ttlMs);
   if (hit !== null) return hit;
-  const text = await fetchText(path);
+  const text = await fetchText(path, opts);
   const value = transform(text);
   cacheSet(key, value);
   return value;
@@ -90,6 +91,7 @@ export async function fetchTle(noradId) {
       if (lines.length < 3 || !lines[1]?.startsWith('1 ')) return null;
       return { tle1: lines[1].trimEnd(), tle2: lines[2].trimEnd() };
     },
+    { allow404: true },
   );
 }
 

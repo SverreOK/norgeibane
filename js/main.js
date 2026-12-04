@@ -9,8 +9,10 @@ import { loadSnapshot, refreshLive, isOperational } from './data/catalog.js';
 import { createViewer } from './globe/viewer.js';
 import { SatelliteLayer, displayName } from './globe/satellites.js';
 import { GroundStations } from './globe/stations.js';
+import { LaunchVisualizer } from './globe/launch-viz.js';
 import { InfoPanel } from './ui/panel.js';
 import { SatelliteList } from './ui/list.js';
+import { LaunchBar } from './ui/launch-bar.js';
 import { Hud, loading } from './ui/hud.js';
 
 const TLE_REFRESH_MS = 30 * 60 * 1000; // re-check caches every 30 min
@@ -21,28 +23,117 @@ async function boot() {
 
   let includeInactive = config.includeInactive;
   let sats = [];
+  let stations;
+  let panel;
+  let list;
+  let launchViz;
+  let launchBar;
 
   const viewer = await createViewer('globe');
 
   const layer = new SatelliteLayer(viewer, {
     onSelect: (noradId) => {
-      if (noradId != null) panel.show(noradId);
-      else panel.hide();
-      list.setActive(noradId);
+      if (noradId != null) {
+        stations.select(null);
+        panel.show(noradId);
+      } else if (stations.selectedStationId == null) {
+        panel.hide();
+      }
+      list.setActiveSatellite(noradId);
       stations.setTarget(noradId);
-      syncHash(noradId);
+      if (noradId != null || stations.selectedStationId == null) {
+        syncHash(noradId != null ? { sat: noradId } : null);
+      }
+    },
+    onSelectStation: (stationId) => {
+      if (stationId != null) {
+        layer.deselect();
+        stations.select(stationId);
+      } else {
+        stations.select(null);
+      }
     },
   });
   layer.setShowAllOrbits(config.showAllOrbits);
 
-  const stations = new GroundStations(viewer, layer);
+  stations = new GroundStations(viewer, layer, {
+    onSelectStation: (stationId) => {
+      if (stationId != null) {
+        panel.showStation(stationId);
+        syncHash({ station: stationId });
+      } else if (layer.selectedId == null) {
+        panel.hide();
+        syncHash(null);
+      }
+      list.setActiveStation(stationId);
+    },
+  });
 
-  const panel = new InfoPanel(layer, { onClose: () => layer.deselect() });
+  // ── Launch & Orbit Insertion 3D Simulator ──────────────────────────────
+  function enterLaunchReplay(noradId) {
+    const record = layer.getRecord(noradId);
+    const orbit = layer.getOrbit(noradId);
+    if (!record || !orbit) return;
 
-  const list = new SatelliteList(layer, {
-    onPick: (noradId) => {
+    document.body.classList.add('launch-mode');
+    panel.hide();
+    layer.setLaunchMode(true);
+    stations.setLaunchMode(true);
+    const sim = launchViz.start(record, orbit.elements());
+    launchBar.open(sim);
+  }
+
+  function exitLaunchReplay() {
+    const returnSat = launchViz.sim?.record?.noradId ?? null;
+    launchViz.stop({ silent: true });
+    launchBar.close();
+    document.body.classList.remove('launch-mode');
+    layer.setLaunchMode(false);
+    stations.setLaunchMode(false);
+    if (returnSat != null) {
+      layer.select(returnSat);
+      panel.show(returnSat);
+      layer.flyTo(returnSat);
+    }
+  }
+
+  launchViz = new LaunchVisualizer(viewer, {
+    onUpdate: (snap) => launchBar.update(snap),
+    onStop: () => exitLaunchReplay(),
+  });
+  launchBar = new LaunchBar(launchViz, { onExit: () => exitLaunchReplay() });
+
+  // ── Dual-mode Telemetry Panel & Tabbed Explorer ────────────────────────
+  panel = new InfoPanel(layer, stations, {
+    onClose: () => {
+      layer.deselect();
+      stations.select(null);
+    },
+    onSelectSat: (noradId) => {
+      stations.select(null);
       layer.select(noradId);
       layer.flyTo(noradId);
+    },
+    onSelectStation: (stationId) => {
+      layer.deselect();
+      stations.select(stationId);
+      stations.flyTo(stationId);
+    },
+    onLaunchReplay: (noradId) => enterLaunchReplay(noradId),
+  });
+
+  list = new SatelliteList(layer, stations, {
+    onPickSat: (noradId) => {
+      if (launchViz.active) exitLaunchReplay();
+      stations.select(null);
+      layer.select(noradId);
+      layer.flyTo(noradId);
+    },
+    onPickStation: (stationId) => {
+      if (launchViz.active) exitLaunchReplay();
+      layer.deselect();
+      stations.select(stationId);
+      stations.flyTo(stationId);
     },
   });
 
@@ -50,18 +141,23 @@ async function boot() {
   if (config.coffeeUrl) coffee.href = config.coffeeUrl;
   else coffee.remove();
 
-  // Debug handle (console / tests): window.norgeibane.viewer etc.
-  window.norgeibane = { viewer, layer, config, refresh: (...a) => refresh(...a) };
+  // Debug handle (console / tests)
+  window.norgeibane = {
+    viewer, layer, stations, launchViz, config,
+    refresh: (...a) => refresh(...a),
+  };
 
   const hud = new Hud({
     initialOrbits: config.showAllOrbits,
+    initialGroundTrack: true,
     initialInactive: includeInactive,
     initialStations: true,
     onToggleOrbits: (v) => layer.setShowAllOrbits(v),
+    onToggleGroundTrack: (v) => layer.setShowGroundTrack(v),
     onToggleInactive: (v) => {
       includeInactive = v;
       if (v) {
-        refresh(); // discovers and adds the inactive satellites
+        refresh();
       } else {
         for (const { record } of layer.all()) {
           if (!isOperational(record)) layer.removeSatellite(record.noradId);
@@ -71,6 +167,8 @@ async function boot() {
       }
     },
     onToggleStations: (v) => stations.setVisible(v),
+    onToggleBorders: (v) => viewer._imageryControl?.setBorders(v),
+    onMapStyle: (style) => viewer._imageryControl?.setStyle(style),
     onSpeed: (mult) => { viewer.clock.multiplier = mult; },
     onNow: () => {
       viewer.clock.multiplier = 1;
@@ -79,26 +177,55 @@ async function boot() {
     getTime: () => layer.now(),
   });
 
-  // ── Deep links: #hypso-1 (name slug) or #51053 (NORAD ID) ──────────────
+  // Escape key cleanly closes Launch Replay or Info Panel
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (launchViz.active) exitLaunchReplay();
+      else {
+        layer.deselect();
+        stations.select(null);
+      }
+    }
+  });
+
+  // ── Deep links: #hypso-1, #51053, or #station:svalsat ──────────────────
   const slugOf = (record) => displayName(record.name).toLowerCase().replace(/\s+/g, '-');
   let applyingHash = false;
 
-  function syncHash(noradId) {
+  function syncHash(target) {
     if (applyingHash) return;
-    const record = noradId != null ? layer.getRecord(noradId) : null;
-    history.replaceState(null, '', record
-      ? `#${slugOf(record)}`
-      : window.location.pathname + window.location.search);
+    if (target?.station) {
+      history.replaceState(null, '', `#station:${target.station}`);
+    } else if (target?.sat != null) {
+      const record = layer.getRecord(target.sat);
+      history.replaceState(null, '', record
+        ? `#${slugOf(record)}`
+        : window.location.pathname + window.location.search);
+    } else {
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
   }
 
   function applyHash(fly) {
     const hash = decodeURIComponent(window.location.hash.slice(1)).toLowerCase();
     if (!hash) return;
+    if (hash.startsWith('station:')) {
+      const stId = hash.slice('station:'.length);
+      if (stations.get(stId)) {
+        applyingHash = true;
+        layer.deselect();
+        stations.select(stId);
+        applyingHash = false;
+        if (fly) stations.flyTo(stId);
+      }
+      return;
+    }
     const sat = layer.all().find(
       (s) => slugOf(s.record) === hash || String(s.record.noradId) === hash,
     );
     if (!sat || layer.selectedId === sat.record.noradId) return;
     applyingHash = true;
+    stations.select(null);
     layer.select(sat.record.noradId);
     applyingHash = false;
     if (fly) layer.flyTo(sat.record.noradId);
@@ -113,7 +240,7 @@ async function boot() {
   }
   addAll();
   loading.hide();
-  applyHash(true); // honor a shared #satellite link on first load
+  applyHash(true);
 
   async function addAll() {
     let added = 0;
@@ -128,9 +255,6 @@ async function boot() {
     }
   }
 
-  // Serialize refreshes: a toggle can fire while the boot refresh is still
-  // running, and two concurrent refreshLive() calls over the same array
-  // could discover (and push) the same satellite twice.
   let refreshChain = Promise.resolve();
   function refresh() {
     refreshChain = refreshChain.then(doRefresh, doRefresh);
@@ -151,8 +275,6 @@ async function boot() {
       (rec) => layer.updateTle(rec),
     );
     hud.setStatus(ok ? null : 'offline');
-    // Satellites from the snapshot that were filtered out before the toggle
-    // flipped may now be eligible.
     addAll();
   }
 

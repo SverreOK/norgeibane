@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Norge i bane — norske satellitter i sanntid</title>
-  <meta name="description" content="Sanntids 3D-globus som viser norske satellitter i bane, med nøyaktige SGP4-baner fra ferske TLE-data. / Real-time 3D globe tracking Norwegian satellites." />
+  <meta name="description" content="Sanntids 3D-globus i høy oppløsning som viser norske satellitter i bane, bakkestasjoner med live telemetri, og oppskytningsprofiler med nøyaktige SGP4-baner. / High-definition real-time 3D globe tracking Norwegian satellites, ground stations & launch trajectories." />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='34' fill='%2300205b'/><circle cx='50' cy='50' r='34' fill='none' stroke='%23ef2b2d' stroke-width='6'/><circle cx='79' cy='31' r='9' fill='%23e8f1f8'/></svg>" />
   <link rel="stylesheet" href="vendor/cesium/Widgets/widgets.css" />
   <link rel="stylesheet" href="css/style.css" />
@@ -39,8 +39,9 @@
   <div id="hud-status" role="status"></div>
 
   <aside id="sat-list">
-    <div class="list-header">
-      <span class="list-title">Satellitter</span>
+    <div class="list-header list-tabs" role="tablist">
+      <button class="list-tab active" data-tab="satellites" role="tab">Satellitter</button>
+      <button class="list-tab" data-tab="stations" role="tab">Stasjoner</button>
     </div>
     <div class="list-body"></div>
   </aside>
@@ -56,17 +57,29 @@
   </a>
 
   <aside id="settings">
+    <div class="map-switch" role="group" aria-label="Kartstil">
+      <button class="map-btn active" data-map="hd">HD</button>
+      <button class="map-btn" data-map="sentinel">Sentinel-2</button>
+    </div>
     <label class="toggle" for="toggle-orbits">
       <input type="checkbox" id="toggle-orbits" />
-      <span>Vis alle baner</span>
+      <span>Alle baner</span>
     </label>
-    <label class="toggle" for="toggle-inactive">
-      <input type="checkbox" id="toggle-inactive" />
-      <span>Inkluder inaktive</span>
+    <label class="toggle" for="toggle-groundtrack">
+      <input type="checkbox" id="toggle-groundtrack" checked />
+      <span>Bakkespor</span>
     </label>
     <label class="toggle" for="toggle-stations">
       <input type="checkbox" id="toggle-stations" checked />
       <span>Bakkestasjoner</span>
+    </label>
+    <label class="toggle" for="toggle-borders">
+      <input type="checkbox" id="toggle-borders" />
+      <span>Landegrenser</span>
+    </label>
+    <label class="toggle" for="toggle-inactive">
+      <input type="checkbox" id="toggle-inactive" />
+      <span>Inaktive</span>
     </label>
   </aside>
 
@@ -85,9 +98,11 @@
     <div class="panel-static"></div>
   </aside>
 
+  <section id="launch-bar" aria-live="polite"></section>
+
   <div id="loading">
     <div class="loading-mark"></div>
-    <p class="loading-text">Laster jordkloden …</p>
+    <p class="loading-text">Laster høyoppløst jordklode …</p>
   </div>
 
   <!-- Vendored libraries (no CDN at runtime). Cesium self-detects its asset

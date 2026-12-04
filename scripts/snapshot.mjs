@@ -29,7 +29,13 @@ console.log(`${norwegian.length} operational Norwegian satellites found.`);
 const satellites = [];
 for (const rec of norwegian) {
   process.stdout.write(`  TLE for ${rec.OBJECT_NAME} (${rec.NORAD_CAT_ID}) … `);
-  const tle = await fetchText(TLE_URL(rec.NORAD_CAT_ID));
+  let tle;
+  try {
+    tle = await fetchText(TLE_URL(rec.NORAD_CAT_ID));
+  } catch (err) {
+    console.log(`MISSING (${err.message.split(' ')[0]}) — skipped`);
+    continue;
+  }
   const lines = tle.trim().split(/\r?\n/);
   if (lines.length < 3 || !lines[1].startsWith('1 ')) {
     console.log('MISSING — skipped');

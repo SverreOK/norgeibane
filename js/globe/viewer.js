@@ -1,16 +1,7 @@
-// Cesium viewer setup: imagery, terrain, atmosphere and day/night lighting.
-//
-// Two imagery paths, chosen by whether an Ion token is configured:
-//   Ion token   → Bing Maps Aerial (createWorldImageryAsync) + Cesium World
-//                 Terrain + Ion "Earth at Night" (asset 3812).
-//   No token    → EOX Sentinel-2 cloudless WMTS + NASA GIBS VIIRS Black
-//                 Marble WMTS, smooth ellipsoid (no terrain). No keys needed.
-//
-// Day/night: the night-lights layer sits on top with dayAlpha = 0, and
-// globe.enableLighting = true makes Cesium light the globe from the real sun
-// position for the clock's current UTC time — dayAlpha/nightAlpha only take
-// effect when enableLighting is on. The terminator therefore sits exactly
-// where it is in reality right now.
+// High-definition Cesium viewer setup: HiDPI resolution, 4× MSAA + FXAA, HDR,
+// sharp tile loading, multi-source HD imagery (Esri World Imagery / EOX
+// Sentinel-2 cloudless / Cesium Ion) + NASA Black Marble night lights across
+// the true real-time solar terminator.
 
 /* global Cesium */
 
@@ -34,8 +25,31 @@ export async function createViewer(containerId) {
     fullscreenButton: false,
     infoBox: false, // we render our own panel
     selectionIndicator: false,
-    requestRenderMode: false, // satellites move every frame
+    requestRenderMode: false, // satellites & trails update every frame
+    useBrowserRecommendedResolution: false, // enable native HiDPI / Retina rendering
+    msaaSamples: 4, // hardware anti-aliasing for razor-sharp orbit trails & limb
+    contextOptions: {
+      webgl: {
+        antialias: true,
+        powerPreference: 'high-performance',
+      },
+    },
   });
+
+  // Crisp HiDPI rendering (capped at 2x to keep 60fps smooth on 4K/5K displays).
+  const syncDpr = () => {
+    viewer.resolutionScale = Math.min(window.devicePixelRatio || 1, 2);
+  };
+  syncDpr();
+  window.addEventListener('resize', syncDpr);
+
+  // Anti-aliasing & HDR lighting for luminous atmosphere, city lights & trails.
+  if (viewer.scene.context?.webgl2) {
+    viewer.scene.msaaSamples = 4;
+  }
+  viewer.scene.postProcessStages.fxaa.enabled = true;
+  viewer.scene.highDynamicRange = true;
+  viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#03060c');
 
   // Real-time clock with time-travel support: advances with real seconds ×
   // multiplier (1 = live). The "now" button in the HUD re-syncs to UTC.
@@ -48,30 +62,72 @@ export async function createViewer(containerId) {
   globe.dynamicAtmosphereLighting = true;
   globe.dynamicAtmosphereLightingFromSun = true;
   globe.showGroundAtmosphere = true;
-  viewer.scene.skyAtmosphere.show = true;
-  viewer.scene.sun.show = true;
-  viewer.scene.moon.show = true;
+  globe.maximumScreenSpaceError = 1.25; // force sharper, higher-detail tiles
+  globe.tileCacheSize = 250;
+  globe.preloadAncestors = true;
+  globe.preloadSiblings = true;
+  globe.atmosphereLightIntensity = 14.0;
+  globe.atmosphereRayleighScaleHeight = 10000;
+  globe.baseColor = Cesium.Color.fromCssColorString('#040a16');
+
+  if (viewer.scene.skyAtmosphere) {
+    viewer.scene.skyAtmosphere.show = true;
+    viewer.scene.skyAtmosphere.saturationShift = 0.14;
+    viewer.scene.skyAtmosphere.brightnessShift = 0.04;
+  }
+  if (viewer.scene.sun) {
+    viewer.scene.sun.show = true;
+    viewer.scene.sun.glowFactor = 1.4;
+  }
+  if (viewer.scene.moon) {
+    viewer.scene.moon.show = true;
+  }
+
+  // Camera zoom limits tuned for both close ground-station views and 44,000 km HEO apogee.
+  const ctrl = viewer.scene.screenSpaceCameraController;
+  ctrl.minimumZoomDistance = 80000;
+  ctrl.maximumZoomDistance = 1.45e8;
 
   const layers = viewer.imageryLayers;
+  let hdLayer = null;
+  let sentinelLayer = null;
+  let nightLayer = null;
+  let bordersLayer = null;
 
   if (hasToken) {
     // Day: Bing Maps Aerial via Ion. Terrain: Cesium World Terrain.
-    layers.addImageryProvider(
+    hdLayer = layers.addImageryProvider(
       await Cesium.createWorldImageryAsync({
         style: Cesium.IonWorldImageryStyle.AERIAL,
       }),
     );
+    tuneDayLayer(hdLayer);
     viewer.scene.setTerrain(
       new Cesium.Terrain(Cesium.createWorldTerrainAsync()),
     );
     // Night: NASA Black Marble hosted on Ion (asset 3812).
-    const night = layers.addImageryProvider(
+    nightLayer = layers.addImageryProvider(
       await Cesium.IonImageryProvider.fromAssetId(3812),
     );
-    tuneNightLayer(night);
+    tuneNightLayer(nightLayer);
   } else {
-    // Day: EOX Sentinel-2 cloudless (10 m global mosaic, no key).
-    layers.addImageryProvider(
+    // Primary HD Day: Esri World Imagery (sub-meter aerial/satellite + ocean
+    // bathymetry shading, free CORS-enabled tiles, no key required).
+    hdLayer = layers.addImageryProvider(
+      new Cesium.UrlTemplateImageryProvider({
+        url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        tilingScheme: new Cesium.WebMercatorTilingScheme(),
+        maximumLevel: 18,
+        credit: new Cesium.Credit(
+          'Imagery © Esri, Maxar, Earthstar Geographics, and the GIS User Community',
+          true,
+        ),
+      }),
+    );
+    tuneDayLayer(hdLayer);
+
+    // Alternate Day: EOX Sentinel-2 cloudless (10 m uniform space mosaic).
+    sentinelLayer = layers.addImageryProvider(
       new Cesium.WebMapTileServiceImageryProvider({
         url: `https://tiles.maps.eox.at/wmts/1.0.0/${config.eoxLayer}/default/WGS84/{TileMatrix}/{TileRow}/{TileCol}.jpg`,
         layer: config.eoxLayer,
@@ -81,18 +137,16 @@ export async function createViewer(containerId) {
         tilingScheme: new Cesium.GeographicTilingScheme(),
         maximumLevel: 17,
         credit: new Cesium.Credit(
-          'Sentinel-2 cloudless by <a href="https://s2maps.eu">EOX IT Services GmbH</a> (Contains modified Copernicus Sentinel data)',
+          'Sentinel-2 cloudless by <a href="https://s2maps.eu">EOX IT Services GmbH</a>',
           true,
         ),
       }),
     );
-    // Night: NASA Black Marble city lights, served by EOX on the SAME
-    // standard WGS84 pyramid as the day layer, so both align pixel-perfect.
-    // (NASA GIBS's own WMTS was tried first, but its "500m" matrix set is a
-    // non-power-of-two pyramid — 2×1, 3×2, 5×3, 10×5 … — which Cesium's
-    // GeographicTilingScheme cannot represent: tiles land at wrong
-    // longitudes beyond level 0, shifting continents.)
-    const night = layers.addImageryProvider(
+    tuneDayLayer(sentinelLayer);
+    sentinelLayer.show = false;
+
+    // Night: NASA Black Marble city lights on standard WGS84 pyramid.
+    nightLayer = layers.addImageryProvider(
       new Cesium.WebMapTileServiceImageryProvider({
         url: 'https://tiles.maps.eox.at/wmts/1.0.0/blackmarble/default/WGS84/{TileMatrix}/{TileRow}/{TileCol}.jpg',
         layer: 'blackmarble',
@@ -100,27 +154,61 @@ export async function createViewer(containerId) {
         format: 'image/jpeg',
         tileMatrixSetID: 'WGS84',
         tilingScheme: new Cesium.GeographicTilingScheme(),
-        maximumLevel: 8, // Black Marble is ~500 m native — deeper adds nothing
+        maximumLevel: 8,
         credit: new Cesium.Credit('Black Marble © NASA Earth Observatory, served by EOX', false),
       }),
     );
-    tuneNightLayer(night);
+    tuneNightLayer(nightLayer);
+
+    // Subtle crisp borders/coastlines overlay (off by default, toggleable).
+    bordersLayer = layers.addImageryProvider(
+      new Cesium.WebMapTileServiceImageryProvider({
+        url: 'https://tiles.maps.eox.at/wmts/1.0.0/overlay_base_bright/default/WGS84/{TileMatrix}/{TileRow}/{TileCol}.png',
+        layer: 'overlay_base_bright',
+        style: 'default',
+        format: 'image/png',
+        tileMatrixSetID: 'WGS84',
+        tilingScheme: new Cesium.GeographicTilingScheme(),
+        maximumLevel: 14,
+      }),
+    );
+    bordersLayer.alpha = 0.28;
+    bordersLayer.show = false;
   }
 
-  // Start over the North Atlantic with Norway in view.
+  // Helper attached to viewer for clean imagery/overlay toggling from UI.
+  viewer._imageryControl = {
+    setStyle(style) {
+      if (!sentinelLayer) return;
+      const useSentinel = style === 'sentinel';
+      hdLayer.show = !useSentinel;
+      sentinelLayer.show = useSentinel;
+    },
+    setBorders(show) {
+      if (bordersLayer) bordersLayer.show = Boolean(show);
+    },
+  };
+
+  // Start over the North Atlantic with Norway, Svalbard & Arctic cleanly framed.
   viewer.camera.setView({
-    destination: Cesium.Cartesian3.fromDegrees(10.0, 55.0, 2.6e7),
+    destination: Cesium.Cartesian3.fromDegrees(12.0, 58.0, 2.35e7),
   });
 
   return viewer;
 }
 
+function tuneDayLayer(layer) {
+  layer.brightness = 1.04;
+  layer.contrast = 1.07;
+  layer.saturation = 1.08;
+  layer.gamma = 0.98;
+}
+
 function tuneNightLayer(layer) {
-  // Plain day/night blending: the night layer fades in where the globe is
-  // unlit. Do NOT try colorToAlpha keying here — Black Marble JPEGs are dark
-  // navy with compression noise rather than pure black, so a key threshold
-  // leaves patchy holes where the day imagery bleeds through at close zoom.
+  // Plain day/night blending across the true solar terminator.
   layer.dayAlpha = 0.0;
   layer.nightAlpha = 1.0;
-  layer.brightness = 1.3; // lift the city lights slightly
+  layer.brightness = 1.55; // luminous warm city lights in HDR
+  layer.contrast = 1.12;
+  layer.saturation = 1.15;
 }

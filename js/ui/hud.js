@@ -1,27 +1,50 @@
-// HUD: header (title, UTC clock, satellite count), settings toggles and the
-// language switcher. All text re-renders on language change.
+// HUD: header (title, UTC clock, satellite count), settings toggles, HD map
+// layer switcher, time-travel controls, and language switcher.
 
 import { t, getLanguage, setLanguage, onLanguageChange } from '../i18n.js';
 
 export class Hud {
   constructor({
-    onToggleOrbits, onToggleInactive, onToggleStations, onSpeed, onNow,
-    getTime, initialOrbits, initialInactive, initialStations,
+    onToggleOrbits,
+    onToggleGroundTrack,
+    onToggleInactive,
+    onToggleStations,
+    onToggleBorders,
+    onMapStyle,
+    onSpeed,
+    onNow,
+    getTime,
+    initialOrbits,
+    initialGroundTrack = true,
+    initialInactive,
+    initialStations = true,
   }) {
     this.count = 0;
     this.statusKey = null;
     this.getTime = getTime ?? (() => new Date());
     this.warped = false;
 
-    document.getElementById('toggle-orbits').checked = initialOrbits;
-    document.getElementById('toggle-inactive').checked = initialInactive;
-    document.getElementById('toggle-stations').checked = initialStations ?? true;
-    document.getElementById('toggle-orbits')
-      .addEventListener('change', (e) => onToggleOrbits(e.target.checked));
-    document.getElementById('toggle-inactive')
-      .addEventListener('change', (e) => onToggleInactive(e.target.checked));
-    document.getElementById('toggle-stations')
-      .addEventListener('change', (e) => onToggleStations?.(e.target.checked));
+    const bindToggle = (id, initial, handler) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.checked = Boolean(initial);
+      el.addEventListener('change', (e) => handler?.(e.target.checked));
+    };
+
+    bindToggle('toggle-orbits', initialOrbits, onToggleOrbits);
+    bindToggle('toggle-groundtrack', initialGroundTrack, onToggleGroundTrack);
+    bindToggle('toggle-inactive', initialInactive, onToggleInactive);
+    bindToggle('toggle-stations', initialStations, onToggleStations);
+    bindToggle('toggle-borders', false, onToggleBorders);
+
+    // Map style segmented pill (HD Aerial vs Sentinel-2 cloudless)
+    const mapBtns = document.querySelectorAll('.map-btn[data-map]');
+    for (const btn of mapBtns) {
+      btn.addEventListener('click', () => {
+        for (const b of mapBtns) b.classList.toggle('active', b === btn);
+        onMapStyle?.(btn.dataset.map);
+      });
+    }
 
     for (const btn of document.querySelectorAll('.lang-btn')) {
       btn.addEventListener('click', () => setLanguage(btn.dataset.lang));
@@ -53,12 +76,20 @@ export class Hud {
 
   renderText() {
     document.querySelector('.hud-subtitle').textContent = t('subtitle');
-    document.querySelector('[for="toggle-orbits"] span').textContent = t('showOrbits');
-    document.querySelector('[for="toggle-inactive"] span').textContent = t('showInactive');
-    document.querySelector('[for="toggle-stations"] span').textContent = t('showStations');
-    document.querySelector('.time-now').textContent = t('now');
+    const setLbl = (sel, key) => {
+      const el = document.querySelector(sel);
+      if (el) el.textContent = t(key);
+    };
+    setLbl('[for="toggle-orbits"] span', 'showOrbits');
+    setLbl('[for="toggle-groundtrack"] span', 'showGroundTrack');
+    setLbl('[for="toggle-inactive"] span', 'showInactive');
+    setLbl('[for="toggle-stations"] span', 'showStations');
+    setLbl('[for="toggle-borders"] span', 'showBorders');
+    setLbl('[data-map="hd"]', 'mapHd');
+    setLbl('[data-map="sentinel"]', 'mapSentinel');
+    setLbl('.time-now', 'now');
     const coffeeText = document.querySelector('#coffee .coffee-text');
-    if (coffeeText) coffeeText.textContent = t('coffee'); // button is removed when coffeeUrl is empty
+    if (coffeeText) coffeeText.textContent = t('coffee');
     for (const btn of document.querySelectorAll('.lang-btn')) {
       btn.classList.toggle('active', btn.dataset.lang === getLanguage());
     }
@@ -86,7 +117,6 @@ export class Hud {
   _clock() {
     const now = this.getTime();
     const el = document.getElementById('utc-clock');
-    // When time-warped, show the date too — the time alone looks "wrong".
     el.textContent = this.warped
       ? `${now.toISOString().slice(0, 19).replace('T', ' ')} ${t('utc')}`
       : `${now.toISOString().slice(11, 19)} ${t('utc')}`;
